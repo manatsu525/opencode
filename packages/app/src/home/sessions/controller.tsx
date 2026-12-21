@@ -11,6 +11,7 @@ import {
   createSignal,
   type JSX,
   onCleanup,
+  Show,
   startTransition,
   untrack,
 } from "solid-js"
@@ -22,7 +23,7 @@ import { useGlobal } from "@/runtime/server/runtime"
 import { mergeRootSessionIndex } from "@/runtime/server/session-index"
 import { sessionHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { errorMessage } from "@/shell/layout/helpers"
-import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
+import { sessionBusy, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
 import { createSessionExporter } from "@/session/commands/export-session"
@@ -39,6 +40,14 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { archiveHomeSession } from "./archive"
+import {
+  BATCH_DELETE_CONCURRENCY,
+  partitionBatchDelete,
+  runBatchDelete,
+  type BatchDeleteHandlers,
+  type BatchDeleteResult,
+} from "./batch-delete"
+import { BatchDeleteSummary, type BatchDeleteTranslate } from "./batch-delete-view"
 import { homeSessionsQuery, lookupHomeSession, projectSessionDirectories, projectSessionsQuery } from "./queries"
 import {
   HOME_SESSIONS_STALE_MS,
@@ -367,6 +376,110 @@ export function createHomeSessionsController(home: HomeController) {
     return conn && ctx ? { conn, ctx } : undefined
   }
 
+  const isBusy = (server: ServerConnection.Key, sessionID: string) => {
+    const target = serverContext(server)
+
+    return target ? sessionBusy(target.ctx.data, sessionID) : false
+  }
+
+  const removeSession = (
+    target: NonNullable<ReturnType<typeof serverContext>>,
+    session: SessionInfo,
+  ) => {
+    const { conn, ctx } = target
+    const ids = sessionTreeIDs(ctx.data.session.list(), session.id)
+    queryClient.setQueryData<SessionInfo[]>(["home-sessions", conn], (current) =>
+      current?.filter((item) => item.id !== session.id),
+    )
+
+    return Promise.try(() => ctx.data.session.remove(session.id)).then(() => {
+      notifySessionTabsRemoved({
+        server: ServerConnection.key(conn),
+        directory: session.location.directory,
+        sessionIDs: ids,
+      })
+    })
+  }
+
+  const removeMany = async (
+    server: ServerConnection.Key,
+    sessions: readonly SessionInfo[],
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<BatchDeleteResult> => {
+    const target = serverContext(server)
+
+    if (!target) return { deleted: [], failed: sessions.map((session) => session.id) }
+    const byID = new Map(sessions.map((session) => [session.id, session] as const))
+
+    try {
+      return await runBatchDelete(
+        sessions.map((session) => session.id),
+        (id) => removeSession(target, byID.get(id)!),
+        { concurrency: BATCH_DELETE_CONCURRENCY, onProgress },
+      )
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["home-sessions", target.conn], exact: true })
+    }
+  }
+
+  const batchT: BatchDeleteTranslate = (key, params) => language.t(key, params) ?? key
+
+  function BatchDeleteDialog(props: {
+    server: ServerConnection.Key
+    sessions: SessionInfo[]
+    handlers: BatchDeleteHandlers
+  }) {
+    const parts = partitionBatchDelete(props.sessions, (id) => isBusy(props.server, id))
+    const titles = parts.deletable.map(
+      (session) => sessionTitle(session.title) ?? language.t("command.session.new") ?? session.id,
+    )
+
+    const confirm = async () => {
+      dialog.close()
+      const skipped = parts.running.map((session) => session.id)
+      props.handlers.onStart(parts.deletable.length)
+      const result = await removeMany(props.server, parts.deletable, props.handlers.onProgress)
+      const skippedNote =
+        skipped.length > 0 ? language.t("session.batchDelete.skipped", { count: skipped.length }) : undefined
+
+      if (result.failed.length > 0) {
+        showToast({
+          variant: "error",
+          title: language.t("session.batchDelete.failed", { count: result.failed.length }),
+          description: [language.t("session.batchDelete.failed.description"), skippedNote].filter(Boolean).join(" "),
+        })
+      } else {
+        showToast({
+          variant: "success",
+          icon: "circle-check",
+          title: language.t("session.batchDelete.done", { count: result.deleted.length }),
+          description: skippedNote,
+        })
+      }
+
+      props.handlers.onDone({ ...result, skipped })
+    }
+
+    return (
+      <Dialog fit>
+        <DialogHeader hideClose>
+          <DialogTitleGroup title={language.t("session.batchDelete.title")} />
+        </DialogHeader>
+        <BatchDeleteSummary t={batchT} titles={titles} running={parts.running.length} />
+        <DialogFooter>
+          <Button variant="ghost" autofocus onClick={() => dialog.close()}>
+            {language.t("common.cancel")}
+          </Button>
+          <Show when={parts.deletable.length > 0}>
+            <Button variant="danger" data-action="home-session-batch-delete-confirm" onClick={confirm}>
+              {language.t("session.batchDelete.button", { count: parts.deletable.length })}
+            </Button>
+          </Show>
+        </DialogFooter>
+      </Dialog>
+    )
+  }
+
   function DeleteDialog(props: { server: ServerConnection.Key; session: SessionInfo }) {
     const name = () => sessionTitle(props.session.title) ?? language.t("command.session.new")
     const [deleteState, setDeleteState] = createSignal(createSessionDeleteState(props.session.id))
@@ -564,6 +677,8 @@ export function createHomeSessionsController(home: HomeController) {
         exporter.exporting({ server, sessionID: session.id }),
       showDelete: (server: ServerConnection.Key, session: SessionInfo) =>
         dialog.show(() => <DeleteDialog server={server} session={session} />),
+      showBatchDelete: (server: ServerConnection.Key, sessions: SessionInfo[], handlers: BatchDeleteHandlers) =>
+        dialog.show(() => <BatchDeleteDialog server={server} sessions={sessions} handlers={handlers} />),
     },
     tab: {
       isOpen: (record: HomeSessionRecord) => {

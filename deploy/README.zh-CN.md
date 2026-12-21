@@ -1,6 +1,6 @@
 # 官方 OpenCode 后端 + 自定义移动端前端部署
 
-后端固定为 anomalyco/opencode **v2.2.1 官方发布二进制**，不修改或编译后端源码。前端来自本 fork 的 `manatsu/v2.2.1`（官方 v2.2.1 web 应用 + 少量部署相关改动），目标机无需安装 Bun、Node 或整个仓库。
+后端固定为 anomalyco/opencode **v2.5.1 官方发布二进制**，不修改或编译后端源码。前端来自本 fork 的 `manatsu/v2.5.1`（官方 v2.5.1 web 应用 + 少量部署相关改动），目标机无需安装 Bun、Node 或整个仓库。
 
 v2.2.1 相对 1.19.5 的部署要点：
 - 官方 v2 web 应用原生带 Mermaid、图片预览（可缩放）、文件面板、会话删除、`/goal` 目标模式（输入框左侧显示目标状态）。本 fork 只补：会话列表“⋯”按钮（手机上也能删除/重命名/导出，确认框写明会话名，且**只删对话记录、不删工作区文件**）、“工作区文件”面板（浏览/下载/删除文件和文件夹）、用量面板去掉费用并显示“当前上下文 / 累计总 Token / 缓存命中率”、聊天图片限高（保持比例，点开可看原图）、Mermaid 点击放大、`/files/download` 链接保持为下载链接、停用离线 Service Worker（否则会绕过登录页且在手机上预下载整个前端）。
@@ -11,7 +11,7 @@ v2.2.1 相对 1.19.5 的部署要点：
 ## 范围与安全
 
 - 完整安装面向 **Ubuntu/Debian + systemd**，ARM64、AMD64。自动识别架构；AMD64 默认选 baseline，避免 AVX2 假设。`OPENCODE_X64_VARIANT=standard` 可显式选择优化版。资产选择器也识别 musl，但完整安装器不支持 Alpine/OpenRC，不能将“能选 musl 资产”误认为支持所有发行版。
-- `deploy/official-v2.2.1.sha256` 固定 GitHub 官方不可变发布资产的 SHA256 digest；本地提供的后端压缩包也必须匹配。前端压缩包必须显式给出可信 SHA256。
+- `deploy/official-v2.5.1.sha256` 固定 GitHub 官方不可变发布资产的 SHA256 digest；本地提供的后端压缩包也必须匹配。前端压缩包必须显式给出可信 SHA256。
 - **按部署者明确要求，官方后端以 root 运行、默认所有工具权限自动允许**（`permission` 的 `*` 及已知项全部 `allow`），包括 bash、编辑、联网、外部目录、doom_loop；这是可执行整台主机操作的高风险配置。保留内存/CPU 限额，但移除后端文件系统和权限沙箱。web / 登录 gate 分别用独立 `opencode-web`、`opencode-auth` 非特权用户；独立 nginx 进程/配置/PID/日志。**不修改主 nginx、octo、其配置、证书私钥或工作目录**。
 - 后端仅监听 `127.0.0.1:4096`，由 HTTPS `:8558` 代理。HTML 显示移动端登录表单，成功签发 **一年**的 `__Host-opencode_session` Cookie（Secure/HttpOnly/SameSite=Lax/Path=/；服务端只保存随机令牌摘要及到期时间，不保存原始令牌或密码）。API 未登录 401；静态 `/assets/`、`/_assets/`、manifest、favicon 可公开读取；`/sw.js` 返回 404。SSE/WebSocket 同样经过 Cookie gate，nginx 仅在服务端注入后端 Basic 头；后端仍启用同一用户名/密码。正确的 Basic 请求保留用于运维兼容；浏览器缓存的 Basic 在访问 HTML 后自动换 Cookie。v2 后端读取 `OPENCODE_SERVER_PASSWORD`（兼容旧名），用户名固定为 `opencode`，无需修改后端。
 - **每次真正安装/重装都重新询问登录用户名/密码**；初次安装生成独立 **3650 天（约十年）** 自签名 IP/DNS 证书；重装时证书剩余不足 3285 天（约九年）会先备份旧证书/私钥，再重发 3650 天证书，否则保留原证书。provider.env、已有数据和配置的其他字段保留（权限默认覆盖为 allow）。不把秘密写入前端、命令行参数或输出。
@@ -21,15 +21,15 @@ v2.2.1 相对 1.19.5 的部署要点：
 
 ## 准备前端发布包
 
-建议在本 fork 发布独立标签 **v2.2.1-manatsu.13**，上传：
+建议在本 fork 发布独立标签 **v2.5.1-manatsu.1**，上传：
 
-- `opencode-web-v2.2.1-manatsu.13.tar.gz`
-- `opencode-web-v2.2.1-manatsu.13.tar.gz.sha256`
-- `opencode-deploy-v2.2.1-manatsu.13.tar.gz`（完整部署脚本，无需构建工具）
-- `opencode-deploy-v2.2.1-manatsu.13.tar.gz.sha256`
+- `opencode-web-v2.5.1-manatsu.1.tar.gz`
+- `opencode-web-v2.5.1-manatsu.1.tar.gz.sha256`
+- `opencode-deploy-v2.5.1-manatsu.1.tar.gz`（完整部署脚本，无需构建工具）
+- `opencode-deploy-v2.5.1-manatsu.1.tar.gz.sha256`
 - 中文发布说明 `RELEASE_NOTES.zh-CN.md`
 
-默认安装器从 `https://github.com/manatsu525/opencode/releases/download/v2.2.1-manatsu.13/` 下载部署包、前端包和各自 SHA256，校验后执行/安装。此 release 已发布；后续更新需重新构建并同时替换上述四个包/校验文件，避免旧脚本与新前端混用。tar 根目录必须直接包含 `index.html`、`_assets/`；`FRONTEND_BUILD.json` 记录前端源码 commit。每个新包的精确源码 SHA 以 `FRONTEND_BUILD.json` / `deploy/DEPLOY_BUILD.json` 为准。
+默认安装器从 `https://github.com/manatsu525/opencode/releases/download/v2.5.1-manatsu.1/` 下载部署包、前端包和各自 SHA256，校验后执行/安装。此 release 已发布；后续更新需重新构建并同时替换上述四个包/校验文件，避免旧脚本与新前端混用。tar 根目录必须直接包含 `index.html`、`_assets/`；`FRONTEND_BUILD.json` 记录前端源码 commit。每个新包的精确源码 SHA 以 `FRONTEND_BUILD.json` / `deploy/DEPLOY_BUILD.json` 为准。
 
 自己构建时，在构建机（而不是生产 VM）使用仓库指定的 Bun 版本：
 
@@ -38,8 +38,8 @@ bun install --frozen-lockfile --ignore-scripts
 # 只构建前端，绝不运行后端 build 脚本
 env -u SENTRY_AUTH_TOKEN -u SENTRY_ORG -u SENTRY_PROJECT bun run --cwd packages/app build
 # 发布包不含 source map、sw.js（nginx 对 /sw.js 返回 404）和 _headers
-tar -czf opencode-web-v2.2.1-manatsu.13.tar.gz -C packages/app/dist --exclude='*.map' --exclude=./sw.js --exclude=./_headers .
-sha256sum opencode-web-v2.2.1-manatsu.13.tar.gz > opencode-web-v2.2.1-manatsu.13.tar.gz.sha256
+tar -czf opencode-web-v2.5.1-manatsu.1.tar.gz -C packages/app/dist --exclude='*.map' --exclude=./sw.js --exclude=./_headers .
+sha256sum opencode-web-v2.5.1-manatsu.1.tar.gz > opencode-web-v2.5.1-manatsu.1.tar.gz.sha256
 ```
 
 不要打包 `.env`、真实 auth.json、密码或私钥。安装器固定发布标签，不盲目信任 latest；SHA256 防止传输损坏，来源真实性仍依赖受信 GitHub 账号/HTTPS，不能把同站下载的摘要当独立数字签名。
@@ -49,7 +49,7 @@ sha256sum opencode-web-v2.2.1-manatsu.13.tar.gz > opencode-web-v2.2.1-manatsu.13
 发布准备完成后，在新 ARM64/AMD64 Ubuntu/Debian systemd 主机上直接运行（无需仓库、Bun 或 Node）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.2.1/deploy/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.5.1/deploy/install.sh | sudo bash
 ```
 
 若最小镜像缺少 curl/CA，先 `sudo apt-get update && sudo apt-get install -y curl ca-certificates`。管道入口会自动下载/校验固定 release 的完整 deploy 包，安全解压后运行其中的安装器；不从当前目录盲目 source 脚本。然后从 `/dev/tty` 询问公网 IP/域名（证书 SAN/访问地址）、用户名及两次隐藏密码。标准依赖缺失时通过 apt 安装。自动化可同时设置 `OPENCODE_WEB_HOST`、`OPENCODE_WEB_USER`、`OPENCODE_WEB_PASSWORD`，秘密不要写进命令参数/历史。
@@ -57,17 +57,17 @@ curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.2.1/
 已有本地可信包或离线安装仍可显式指定（前端路径与 SHA256 必须同时提供）：
 
 ```sh
-sudo bash deploy/install.sh --host YOUR_IP_OR_DOMAIN --frontend-archive /path/to/opencode-web-v2.2.1-manatsu.13.tar.gz --frontend-sha256 YOUR_64_HEX_SHA256
+sudo bash deploy/install.sh --host YOUR_IP_OR_DOMAIN --frontend-archive /path/to/opencode-web-v2.5.1-manatsu.1.tar.gz --frontend-sha256 YOUR_64_HEX_SHA256
 ```
 
-未指定本地前端时自动下载 release 中的预构建前端及 `.sha256` 并校验，不在目标机编译。`OPENCODE_RELEASE_BASE_URL` / `OPENCODE_BACKEND_BASE_URL` 仅供显式选择可信镜像/离线回归；默认分别是本 fork 固定 release 和官方 v2.2.1 release。官方二进制始终额外匹配仓库固定摘要。覆盖部署包镜像代表信任其可执行脚本，切勿用不可信镜像。
+未指定本地前端时自动下载 release 中的预构建前端及 `.sha256` 并校验，不在目标机编译。`OPENCODE_RELEASE_BASE_URL` / `OPENCODE_BACKEND_BASE_URL` 仅供显式选择可信镜像/离线回归；默认分别是本 fork 固定 release 和官方 v2.5.1 release。官方二进制始终额外匹配仓库固定摘要。覆盖部署包镜像代表信任其可执行脚本，切勿用不可信镜像。
 
 若 `opencode-ui-demo` 正在占用 8558，加 `--replace-demo`。只停止旧演示服务，保留其目录/fixtures/备份。安装器会验证新后端和 nginx 配置，再切换监听；切换失败会尝试恢复旧演示。
 
 官方后端默认从 GitHub 下载。若目标机下载失败，可在已登录的构建机执行，然后 scp：
 
 ```sh
-gh release download v2.2.1 --repo anomalyco/opencode   --pattern opencode-linux-arm64.tar.gz --dir ./release
+gh release download v2.5.1 --repo anomalyco/opencode   --pattern opencode-linux-arm64.tar.gz --dir ./release
 # AMD64 默认使用 opencode-linux-x64-baseline.tar.gz
 sudo bash deploy/install.sh ... --backend-archive /path/to/opencode-linux-arm64.tar.gz
 ```
@@ -158,7 +158,7 @@ HTTPS 首次启用会换浏览器 origin，演示的本地设置/假会话不会
 
 ```sh
 sudo opencode-uninstall
-curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.2.1/deploy/uninstall.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.5.1/deploy/uninstall.sh | sudo bash
 ```
 
 终端只问一次 `确定要彻底卸载 OpenCode 吗？… [Y/n]`，直接回车即确认，输入 n 取消（不删除任何东西）。确认后删除：全部 systemd 服务/定时器（opencode、各用户的 opencode-user@*、opencode-users-sync（path/timer）、opencode-web、opencode-auth、opencode-image-cleanup）、`/opt/opencode`（二进制、前端、部署脚本、备份）、`/etc/opencode`（登录凭据、Go key、自签证书、独立 nginx 配置、MCP 与全局规则）、`/var/lib/opencode`（会话和默认工作区）、`/var/cache/opencode`、`/var/lib/opencode-auth`（Cookie 登录）、`/var/lib/opencode-images`（下载的图片）、`/var/lib/opencode-web`（独立 nginx 运行目录和访问日志）、系统用户/组 opencode、opencode-web、opencode-auth、本安装器添加并记录的防火墙规则，最后删除 `opencode-uninstall` 自身。**不可恢复，务必先自行备份会话/工作区。**

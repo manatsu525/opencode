@@ -158,6 +158,8 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
   // The event stream is long-lived; never count it against the request budget.
   if (pathname === "/api/event") return bypass
 
+  const composerCatalog = pathname === "/api/provider" || pathname === "/api/model" || pathname === "/api/agent"
+  const topSessionList = pathname === "/api/session" && !url.searchParams.has("parentID")
   const initialMessages =
     /^\/api\/session\/[^/]+\/message$/.test(pathname) &&
     !url.searchParams.has("cursor") &&
@@ -169,7 +171,7 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
     bypass: false,
     slow: slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)),
     setup: method === "POST" && pathname === "/api/worktree",
-    priority: method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
+    priority: method !== "GET" ? 2 : composerCatalog || topSessionList || initialMessages ? 1 : 0,
   }
 }
 

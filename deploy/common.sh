@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared constants: never source a file containing user secrets here.
 set -euo pipefail
-VERSION=2.2.1
+VERSION=2.5.1
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=${DESTDIR:-}
 export VERSION HERE

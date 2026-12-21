@@ -5,7 +5,7 @@ from credentials import atomic_write, read_env, validate, write_env
 from tls import ensure_certificate
 from image_config import install as install_image_search
 from delivery_config import install as install_delivery_rule
-VERSION = "2.2.1"
+VERSION = "2.5.1"
 # Per-model output caps (official v2 `providers` config). Lower model limits still win.
 OUTPUT_LIMITS = {"opencode-go": {"deepseek-v4.1-flash": 131072}}
 root, host, port, backend_port, workspace, login_file, cert_days, auth_port = sys.argv[1:]

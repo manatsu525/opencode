@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Completely remove this OpenCode deployment. Standalone: no helper files needed, so it works as
 #   sudo opencode-uninstall
-#   curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.2.1/deploy/uninstall.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.5.1/deploy/uninstall.sh | sudo bash
 #   sudo bash /opt/opencode/deploy/uninstall.sh
 # Default = full purge after ONE terminal confirmation (Enter = yes). --yes skips the prompt (required
 # when no terminal is available). --keep-data keeps sessions/workspace/credentials/certificate/config.
@@ -78,7 +78,7 @@ fi
 # Remove the short command last (bash keeps the open script, so self-removal is safe).
 rm -f -- "$(path /usr/local/bin/opencode-uninstall)"
 if ((keep)); then
-  printf 'OpenCode uninstalled; data, credentials, certificate and config kept for reinstall (remove later: curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.2.1/deploy/uninstall.sh | sudo bash).\n'
+  printf 'OpenCode uninstalled; data, credentials, certificate and config kept for reinstall (remove later: curl -fsSL https://raw.githubusercontent.com/manatsu525/opencode/manatsu/v2.5.1/deploy/uninstall.sh | sudo bash).\n'
 else
   printf 'OpenCode completely removed (services, files, data, credentials, certificate, users, owned firewall rule, opencode-uninstall). Octo, main nginx, external workspaces and apt packages untouched.\n'
 fi

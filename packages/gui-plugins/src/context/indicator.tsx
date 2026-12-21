@@ -7,6 +7,7 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { catalogModel, syncCatalog } from "./catalog"
+import { cacheHitRate, cumulativeTokens } from "./session-totals"
 
 export function SessionContextUsage(props: {
   session: MountedSession
@@ -30,14 +31,6 @@ export function SessionContextUsage(props: {
 
   const messages = createMemo(() =>
     props.session.id ? props.session.server.data.session.message.list(props.session.id) : [],
-  )
-
-  const usd = createMemo(
-    () =>
-      new Intl.NumberFormat(i18n.locale(), {
-        style: "currency",
-        currency: "USD",
-      }),
   )
 
   const info = createMemo(() =>
@@ -70,22 +63,9 @@ export function SessionContextUsage(props: {
       .toLocaleLowerCase(i18n.locale()),
   )
 
-  // A root session's cost includes its subagent sessions, as in the TUI.
-  const spent = createMemo(() => (props.session.id ? props.session.server.data.session.cost(props.session.id) : 0))
-
-  const cost = createMemo(() => usd().format(spent()))
-
-  const showCost = createMemo(() => {
-    if (spent() > 0) return true
-    const ref = info()?.model ?? messages().findLast((item) => item.type === "assistant")?.model
-
-    if (ref?.providerID === "opencode-go") return false
-    const model = ref ? catalogModel(props.session, ref)?.model : undefined
-
-    if (!model) return true
-
-    return model.cost.some((cost) => cost.input > 0 || cost.output > 0 || cost.cache.read > 0 || cost.cache.write > 0)
-  })
+  // Cost is hidden on this deployment; show cumulative tokens and the prompt-cache hit rate instead.
+  const cumulative = createMemo(() => cumulativeTokens(info()?.tokens))
+  const cacheHit = createMemo(() => cacheHitRate(info()?.tokens))
 
   const openContext = () => {
     if (!props.session.id) return
@@ -150,10 +130,11 @@ export function SessionContextUsage(props: {
         </Menu.Trigger>
       </Tooltip>
       <Menu.Portal>
-        <Menu.Content class="w-[200px] max-w-[calc(100vw-16px)]" aria-label={ctx.t("usage.view")}>
-          {menuRow(ctx.t("usage.tokens"), context()?.total.toLocaleString(i18n.locale()) ?? "0")}
-          <Show when={showCost()}>{menuRow(ctx.t("usage.cost"), cost())}</Show>
+        <Menu.Content class="w-[220px] max-w-[calc(100vw-16px)]" aria-label={ctx.t("usage.view")}>
           {menuRow(ctx.t("usage.usage"), `${context()?.usage ?? 0}%`)}
+          {menuRow(ctx.t("usage.tokens"), context()?.total.toLocaleString(i18n.locale()) ?? "0")}
+          {menuRow(ctx.t("usage.cumulative"), cumulative().toLocaleString(i18n.locale()))}
+          {menuRow(ctx.t("usage.cacheHit"), cacheHit() === undefined ? "—" : `${cacheHit()}%`)}
           <Menu.Separator />
           <Menu.Item onSelect={viewContext}>{ctx.t("usage.view")}</Menu.Item>
         </Menu.Content>
@@ -180,11 +161,11 @@ export function SessionContextUsage(props: {
                 <span class="flex items-center gap-2 whitespace-nowrap group-active:text-v2-text-text-muted">
                   {compactCircle()}
                   <span>{tokens()}</span>
-                  <Show when={showCost()}>
+                  <Show when={cacheHit() !== undefined}>
                     <span aria-hidden="true" class="flex w-1.5 shrink-0 items-center justify-center">
                       ·
                     </span>
-                    <span>{cost()}</span>
+                    <span>{`${cacheHit()}%`}</span>
                   </Show>
                 </span>
               </Button>

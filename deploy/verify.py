@@ -2,7 +2,7 @@
 """Read-only health/auth/HTML/SSE checks. No model calls; no credentials printed."""
 import argparse, base64, http.cookiejar, json, pathlib, ssl, time, urllib.error, urllib.parse, urllib.request
 from credentials import read_env
-VERSION="2.2.1"
+VERSION="2.5.1"
 parser=argparse.ArgumentParser();parser.add_argument("--internal",action="store_true");parser.add_argument("--port",type=int,required=True);args=parser.parse_args()
 values=read_env("/etc/opencode/server.env")
 # The opencode v2 server accepts only its fixed user "opencode"; the public gate accepts the deployment login too.

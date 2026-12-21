@@ -79,6 +79,8 @@ export type TabRegion = "side" | "bottom"
 
 export type TabRegionSize = "sessionWidth" | "bottomHeight" | "splitRatio"
 
+export const MAX_OPEN_TABS = 5
+
 export const draftHref = (draftID: string) => `/new-session?draftId=${encodeURIComponent(draftID)}`
 
 export const tabHref = (tab: Tab) =>
@@ -86,6 +88,49 @@ export const tabHref = (tab: Tab) =>
 
 export const tabKey = (tab: Tab) =>
   tab.type === "draft" ? `draft:${tab.draftID}` : `${tab.server}\n${sessionHref(tab.server, tab.sessionId)}`
+
+export function trimTabsToLimit<T extends Tab>(
+  tabs: readonly T[],
+  limit = MAX_OPEN_TABS,
+  keepKeys?: ReadonlySet<string>,
+): { kept: T[]; evicted: T[] } {
+  if (limit <= 0) return { kept: [], evicted: [...tabs] }
+
+  if (tabs.length <= limit) return { kept: [...tabs], evicted: [] }
+
+  const evictedIndices = new Set<number>()
+  let remaining = tabs.length
+
+  for (let i = 0; i < tabs.length && remaining > limit; i++) {
+    const tab = tabs[i]
+
+    if (!tab) continue
+
+    if (keepKeys?.has(tabKey(tab))) continue
+    evictedIndices.add(i)
+    remaining--
+  }
+
+  for (let i = 0; i < tabs.length && remaining > limit; i++) {
+    if (evictedIndices.has(i)) continue
+    evictedIndices.add(i)
+    remaining--
+  }
+
+  const kept: T[] = []
+  const evicted: T[] = []
+
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i]
+
+    if (!tab) continue
+
+    if (evictedIndices.has(i)) evicted.push(tab)
+    else kept.push(tab)
+  }
+
+  return { kept, evicted }
+}
 
 export function sessionHasOpenTab(tabs: Tab[], server: ServerConnection.Key, session: SessionInfo) {
   return sessionIDHasOpenTab(tabs, server, session.id)
@@ -193,15 +238,23 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       const index = options?.append ? store.length : Math.min(entry.index, store.length)
 
       if (entry.info) setInfo(tabKey(entry.tab), entry.info)
+      let evicted: Tab[] = []
       void startTransition(() => {
         setStore(
           produce((tabs) => {
             if (tabs.some((item) => tabKey(item) === tabKey(entry.tab))) return
             tabs.splice(index, 0, entry.tab)
+            const trimmed = trimTabsToLimit(tabs, MAX_OPEN_TABS, new Set([tabKey(entry.tab)]))
+
+            if (trimmed.evicted.length > 0) {
+              evicted = trimmed.evicted
+              tabs.splice(0, tabs.length, ...trimmed.kept)
+            }
           }),
         )
         navigateTab(entry.tab)
       })
+      evicted.forEach(disposeTab)
     }
 
     const removeDraftPersisted = (draftID: string) => {
@@ -327,17 +380,16 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     createEffect(() => {
       if (!ready() || !recentReady() || !serversReady()) return
       const serversSet = known()
-      const next = store.filter((tab) => serversSet.has(tab.server))
+      const valid = store.filter((tab) => serversSet.has(tab.server))
+      const droppedByServer = store.filter((tab) => !serversSet.has(tab.server))
+      const route = currentRoute()
+      const active = valid.find((tab) => tabMatchesRoute(tab, route))
+      const { kept: next, evicted } = trimTabsToLimit(valid, MAX_OPEN_TABS, active ? new Set([tabKey(active)]) : undefined)
       dispatchPromotion({ type: "keep.servers", servers: serversSet })
 
       if (next.length !== store.length) {
-        for (const tab of store) {
-          if (!serversSet.has(tab.server)) {
-            const key = tabKey(tab)
-            memory.remove(key)
-            removeInfo(key)
-            removeRegions(key)
-          }
+        for (const tab of [...droppedByServer, ...evicted]) {
+          disposeTab(tab)
         }
 
         setStore(() => next)
@@ -413,7 +465,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       navigate(href)
     }
 
-    const disposeTab = (tab: Tab) => {
+    function disposeTab(tab: Tab) {
       const key = tabKey(tab)
 
       memory.remove(key)
@@ -567,15 +619,23 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
           return existing
         }
 
+        let evicted: Tab[] = []
         void startTransition(() => {
           if (current?.server === next.server && current.sessionId === next.sessionId) preview.release()
           setStore(
             produce((tabs) => {
               if (tabs.some((item) => tabKey(item) === tabKey(next))) return
               tabs.push(next)
+              const trimmed = trimTabsToLimit(tabs, MAX_OPEN_TABS, new Set([tabKey(next)]))
+
+              if (trimmed.evicted.length > 0) {
+                evicted = trimmed.evicted
+                tabs.splice(0, tabs.length, ...trimmed.kept)
+              }
             }),
           )
         })
+        evicted.forEach(disposeTab)
 
         return next
       },
@@ -633,15 +693,23 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
           memory.ensure(tabKey(tab), "initial-selection", () => ({ range: options.selection }))
         }
 
+        let evicted: Tab[] = []
         await startTransition(() => {
           preview.clear()
           setStore(
             produce((tabs) => {
               tabs.push(tab)
+              const trimmed = trimTabsToLimit(tabs, MAX_OPEN_TABS, new Set([tabKey(tab)]))
+
+              if (trimmed.evicted.length > 0) {
+                evicted = trimmed.evicted
+                tabs.splice(0, tabs.length, ...trimmed.kept)
+              }
             }),
           )
           navigate(draftHref(draftID))
         })
+        evicted.forEach(disposeTab)
 
         return tab
       },

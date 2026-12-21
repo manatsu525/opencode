@@ -4,9 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v2.2.1-manatsu.13)"
+        description: "Release tag (e.g. v2.5.1-manatsu.1)"
         required: true
-        default: "v2.2.1-manatsu.13"
+        default: "v2.5.1-manatsu.1"
+      opencode_version:
+        description: "Upstream OpenCode version (e.g. 2.5.1)"
+        required: true
+        default: "2.5.1"
 
 permissions:
   contents: read
@@ -21,20 +25,36 @@ jobs:
           bun-version: "1.4.4"
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
-      - name: Run targeted unit tests
+      - name: Run targeted app unit tests
         working-directory: packages/app
         run: |
-          bun test --conditions=solid --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts ./src/shell/tabs/tabs.test.ts ./src/runtime/server/request-queue.test.ts
+          bun test --conditions=solid --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts \
+            ./src/shell/tabs/tabs.test.ts \
+            ./src/runtime/server/request-queue.test.ts \
+            ./src/home/sessions/batch-delete.test.ts
+      - name: Run targeted app browser tests
+        working-directory: packages/app
+        run: |
+          bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts \
+            ./test-browser/home-session-selection.test.ts \
+            ./test-browser/home-session-batch-delete.test.tsx
+      - name: Run gui-plugins and session-ui tests
+        run: |
+          (cd packages/gui-plugins && bun test ./src/context/session-totals.test.ts ./src/workspace/api.test.ts)
+          (cd packages/session-ui && bun test ./src/components/markdown-image.test.ts)
       - name: Build web frontend
+        env:
+          VITE_OPENCODE_VERSION: ${{ inputs.opencode_version }}
         run: |
           env -u SENTRY_AUTH_TOKEN -u SENTRY_ORG -u SENTRY_PROJECT bun run --cwd packages/app build
       - name: Package web archive
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          OPENCODE_VERSION: ${{ inputs.opencode_version }}
         run: |
           cat > packages/app/dist/FRONTEND_BUILD.json <<EOF
           {
-            "version": "2.2.1",
+            "version": "${OPENCODE_VERSION}",
             "release": "${RELEASE_TAG}",
             "sourceCommit": "${GITHUB_SHA}",
             "builtAt": "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M CST')"

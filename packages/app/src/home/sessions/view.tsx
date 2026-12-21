@@ -34,6 +34,8 @@ import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { shouldOpenSessionInBackground } from "./open"
 import { createAltHold } from "./alt-hold"
 import "./view.css"
+import { createHomeSessionSelection, type BatchDeleteHandlers } from "./batch-delete"
+import { HomeSessionCheckbox, HomeSessionSelectionBar, type BatchDeleteTranslate } from "./batch-delete-view"
 import {
   HomeSessionStatusController,
   homeSessionSearchKey,
@@ -116,6 +118,7 @@ export type HomeSessionsViewProps = {
   onExportSession: (server: ServerConnection.Key, session: SessionInfo) => void
   isExportingSession: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onDeleteSession: (server: ServerConnection.Key, session: SessionInfo) => void
+  onBatchDeleteSessions: (server: ServerConnection.Key, sessions: SessionInfo[], handlers: BatchDeleteHandlers) => void
   onSetHoverTarget: (element: HTMLElement) => void
   onSetThumbTrack: (element: HTMLDivElement) => void
   onSetContent: (element: HTMLDivElement) => void
@@ -138,13 +141,30 @@ export type HomeSessionsViewProps = {
   searchInline?: boolean
 }
 
+type HomeSessionSelectionProps = {
+  selecting: boolean
+  selected: boolean
+  selectionLocked: boolean
+  onToggleSelect: (sessionID: string) => void
+}
+
 export function HomeSessionsView(props: HomeSessionsViewProps) {
   // Session store updates and date-group moves recreate row components, so the menu, long press and rename live here,
   // keyed by session ID.
   const [rowState, setRowState] = createSignal(INITIAL_HOME_SESSION_ROW_STATE)
   const [hover, setHover] = createStore<{ sessionID: string | undefined }>({ sessionID: undefined })
-  const showLocations = createAltHold(props.desktop, props.onRevealLocations)
+  const t: BatchDeleteTranslate = (key, params) => props.language.t(key, params) ?? key
   let longPressTimer: ReturnType<typeof setTimeout> | undefined
+  const select = createHomeSessionSelection({
+    sessions: () => props.groups.flatMap((group) => group.sessions.map((record) => record.session)),
+    onBeforeStart: () => {
+      clearTimeout(longPressTimer)
+      setRowState(INITIAL_HOME_SESSION_ROW_STATE)
+    },
+    onDelete: (sessions, handlers) => props.onBatchDeleteSessions(props.server, sessions, handlers),
+  })
+  const selection = select.state
+  const showLocations = createAltHold(props.desktop, props.onRevealLocations)
   const renames = new Map<number, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>()
 
   // A list that arrives within the delay paints directly; slower loads show placeholder rows until it does, which stay
@@ -249,18 +269,29 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           hoveredSession={hover.sessionID}
           onHoverSession={(sessionID) => setHover("sessionID", sessionID)}
         />
-        <Show when={props.groups.length > 0 && props.canCreateSession}>
-          <div class="pointer-events-none absolute right-0 top-[68px] z-20 flex md:top-[108px]">
+        <Show when={props.groups.length > 0 && !selection.active}>
+          <div class="pointer-events-none absolute right-0 top-[68px] z-20 flex gap-1 md:top-[108px]">
             <Button
-              data-action="home-new-session"
+              data-action="home-select-sessions"
               variant="ghost-muted"
               size="normal"
-              icon="edit"
               class="pointer-events-auto h-7 px-2 [font-weight:530]"
-              onClick={props.onCreateSession}
+              onClick={select.start}
             >
-              {props.language.t("command.session.new")}
+              {t("home.sessions.select")}
             </Button>
+            <Show when={props.canCreateSession}>
+              <Button
+                data-action="home-new-session"
+                variant="ghost-muted"
+                size="normal"
+                icon="edit"
+                class="pointer-events-auto h-7 px-2 [font-weight:530]"
+                onClick={props.onCreateSession}
+              >
+                {props.language.t("command.session.new")}
+              </Button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -356,6 +387,10 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
                             showLocations={showLocations()}
                             hoveredSession={hover.sessionID}
                             onHoverSession={(sessionID) => setHover("sessionID", sessionID)}
+                            selecting={selection.active}
+                            selected={!!selection.ids[record().session.id]}
+                            selectionLocked={!!selection.progress}
+                            onToggleSelect={select.toggle}
                           />
                         )}
                       </Key>
@@ -367,6 +402,18 @@ export function HomeSessionsView(props: HomeSessionsViewProps) {
           </Match>
         </Switch>
       </div>
+      <Show when={selection.active}>
+        <HomeSessionSelectionBar
+          t={t}
+          count={select.selected().length}
+          total={select.listed().length}
+          allSelected={select.allSelected()}
+          progress={selection.progress}
+          onToggleAll={select.toggleAll}
+          onDelete={select.deleteSelected}
+          onCancel={select.end}
+        />
+      </Show>
     </section>
   )
 }
@@ -705,14 +752,15 @@ function HomeSessionGroupHeader(props: {
 }
 
 function HomeSessionRow(
-  props: HomeSessionsViewProps & {
-    record: HomeSessionRecord
-    rowState: HomeSessionRowState
-    onRowEvent: (event: HomeSessionRowEvent) => void
-    showLocations: boolean
-    hoveredSession: string | undefined
-    onHoverSession: (sessionID: string | undefined) => void
-  },
+  props: HomeSessionsViewProps &
+    HomeSessionSelectionProps & {
+      record: HomeSessionRecord
+      rowState: HomeSessionRowState
+      onRowEvent: (event: HomeSessionRowEvent) => void
+      showLocations: boolean
+      hoveredSession: string | undefined
+      onHoverSession: (sessionID: string | undefined) => void
+    },
 ) {
   const title = createMemo(() => sessionLabel(props.record.session))
   const location = createMemo(() => props.location(props.record))
@@ -732,10 +780,14 @@ function HomeSessionRow(
       data-project-name={!!showProjectName()}
       data-session-id={props.record.session.id}
       class="group/session relative flex h-10 min-w-0 items-center rounded-[6px] outline-none focus:outline-none focus-visible:outline-none"
+      data-selecting={props.selecting || undefined}
+      data-selected={(props.selecting && props.selected) || undefined}
       onContextMenu={(event) => {
         // While renaming, keep the native menu so paste and spelling work.
         if (editor()) return
         event.preventDefault()
+
+        if (props.selecting) return
         openMenu(event.currentTarget, event.clientX, event.clientY)
       }}
     >
@@ -804,15 +856,22 @@ function HomeSessionRow(
         <button
           type="button"
           data-component="home-session-row"
-          aria-haspopup="menu"
-          aria-expanded={!!menu()}
+          aria-haspopup={props.selecting ? undefined : "menu"}
+          aria-expanded={props.selecting ? undefined : !!menu()}
+          aria-pressed={props.selecting ? props.selected : undefined}
+          disabled={props.selecting && props.selectionLocked}
           class={`
             flex h-10 min-w-0 w-full flex-1 shrink-0 cursor-default items-center rounded-[6px] border-0
             bg-transparent py-3 ps-1.5 pe-3 md:ps-3 text-start text-v2-text-text-muted [font-weight:530]
             transition-[background-color,color,box-shadow] duration-[120ms] ease-in-out
             hover:bg-v2-overlay-simple-overlay-hover
           `}
-          classList={{ "gap-1.5": props.desktop, "gap-2": !props.desktop, "md:pe-10": SHOW_HOME_SESSION_ARCHIVE }}
+          classList={{
+            "gap-1.5": props.desktop,
+            "gap-2": !props.desktop,
+            "pe-10": !props.selecting,
+            "bg-v2-overlay-simple-overlay-hover": props.selecting && props.selected,
+          }}
           onMouseDown={(event) => {
             if (event.button === 1) event.preventDefault()
           }}
@@ -822,7 +881,7 @@ function HomeSessionRow(
           }}
           onMouseLeave={() => props.onHoverSession(undefined)}
           onPointerDown={(event) => {
-            if (event.pointerType !== "touch") return props.onRowEvent(POINTER_DOWN)
+            if (event.pointerType !== "touch" || props.selecting) return props.onRowEvent(POINTER_DOWN)
             const bounds = event.currentTarget.getBoundingClientRect()
             props.onRowEvent({
               type: "touch.down",
@@ -841,12 +900,19 @@ function HomeSessionRow(
           onPointerUp={() => props.onRowEvent(TOUCH_UP)}
           onPointerCancel={() => props.onRowEvent(TOUCH_CANCEL)}
           onKeyDown={(event) => {
+            if (props.selecting) return
             if (event.key !== "ContextMenu" && (event.key !== "F10" || !event.shiftKey)) return
             event.preventDefault()
             const bounds = event.currentTarget.getBoundingClientRect()
             openMenu(event.currentTarget, bounds.left + 12, bounds.bottom)
           }}
           onClick={(event) => {
+            if (props.selecting) {
+              props.onToggleSelect(sessionID())
+
+              return
+            }
+
             // The long press's release click arrives however late; keyboard activation is never that click.
             const suppress = selectRowSuppressClick(props.rowState, sessionID(), event.detail)
             props.onRowEvent({ type: "row.clicked", sessionID: sessionID() })
@@ -860,11 +926,14 @@ function HomeSessionRow(
             props.onOpenSession(props.record.session, { background: isBackgroundOpen(event) })
           }}
           onAuxClick={(event) => {
-            if (!isBackgroundOpen(event)) return
+            if (props.selecting || !isBackgroundOpen(event)) return
             event.preventDefault()
             props.onOpenSession(props.record.session, { background: true })
           }}
         >
+          <Show when={props.selecting}>
+            <HomeSessionCheckbox checked={props.selected} />
+          </Show>
           <HomeSessionIndicators server={props.server} isOpenTab={props.isOpenTab} record={props.record} />
           <div
             data-slot="home-session-labels"
@@ -886,6 +955,24 @@ function HomeSessionRow(
               desktop={props.desktop}
             />
           </div>
+        </button>
+      </Show>
+      <Show when={!editor() && !props.selecting}>
+        {/* Visible entry to the row menu (rename, export, delete), so touch users need not discover long-press. */}
+        <button
+          type="button"
+          data-action="home-session-more"
+          aria-label={props.language.t("common.moreOptions")}
+          aria-haspopup="menu"
+          class="absolute end-1 top-1 grid size-8 place-items-center rounded-[6px] text-v2-text-text-faint hover:bg-v2-overlay-simple-overlay-hover focus-visible:opacity-100 md:opacity-0 md:group-hover/session:opacity-100 md:group-focus-within/session:opacity-100"
+          classList={{ "md:opacity-100": !!menu() }}
+          onClick={(event) => {
+            event.stopPropagation()
+            const bounds = event.currentTarget.getBoundingClientRect()
+            openMenu(event.currentTarget.parentElement ?? event.currentTarget, bounds.right - 8, bounds.bottom)
+          }}
+        >
+          <Icon name="outline-dots" />
         </button>
       </Show>
       <Menu

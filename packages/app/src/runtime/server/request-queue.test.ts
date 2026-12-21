@@ -171,6 +171,37 @@ describe("createRequestQueue", () => {
     expect(input.queue.inflight()).toBe(1)
   })
 
+  test("prioritizes composer model/provider/agent reads ahead of child-session and inbox syncs", async () => {
+    const input = setup({ limit: 1 })
+
+    const requests = [
+      "/api/a",
+      "/api/session?parentID=ses_1&limit=50",
+      "/api/session/ses_1/inbox",
+      "/api/provider",
+      "/api/model",
+      "/api/agent",
+    ]
+
+    const responses = requests.map((path) => input.queue.fetch(`http://server${path}`))
+    await input.settle()
+
+    for (const _ of requests) {
+      input.pending.at(-1)?.resolve()
+      await input.settle()
+    }
+
+    expect(input.pending.map((item) => new URL(item.url).pathname + new URL(item.url).search)).toEqual([
+      "/api/a",
+      "/api/provider",
+      "/api/model",
+      "/api/agent",
+      "/api/session?parentID=ses_1&limit=50",
+      "/api/session/ses_1/inbox",
+    ])
+    await Promise.all(responses)
+  })
+
   test("never counts the event stream of a server under a path prefix against the budget", async () => {
     const input = setup({ limit: 1, prefix: "/opencode" })
     void input.queue.fetch("http://server/opencode/api/session")

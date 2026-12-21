@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="opencode-deploy-test-") as temp:
     recomputed = subprocess.check_output(["openssl","passwd","-6","-salt",password_hash.split("$")[2],"-stdin"], input=env["OPENCODE_WEB_PASSWORD"].encode()).decode().strip()
     check("nginx hash matches special-character password", recomputed == password_hash)
     binary=root/"opt/opencode/bin/opencode"
-    check("native AMD64 official version",subprocess.check_output([str(binary),"--version"],text=True).strip()=="opencode v2.2.1")
+    check("native AMD64 official version",subprocess.check_output([str(binary),"--version"],text=True).strip()=="opencode v2.5.1")
     values=read_env(credential)
     native_env={**os.environ,**values,"HOME":str(root/"var/lib/opencode"),"XDG_DATA_HOME":str(root/"var/lib/opencode/data"),"XDG_CONFIG_HOME":str(root/"var/lib/opencode/config"),"XDG_CACHE_HOME":str(root/"var/cache/opencode"),"XDG_STATE_HOME":str(root/"var/lib/opencode/state"),"OPENCODE_CONFIG":str(root/"etc/opencode/opencode.json"),"OPENCODE_DISABLE_MODELS_FETCH":"1"}
     # A placeholder key only makes the Go catalog visible for the limit check; no model is ever called.
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix="opencode-deploy-test-") as temp:
                     if health.get("version"):break
                 except OSError:time.sleep(0.25)
             else:raise AssertionError("native backend authenticated startup failed (log not printed)")
-            check("native AMD64 authenticated health",health.get("version")=="2.2.1")
+            check("native AMD64 authenticated health",health.get("version")=="2.5.1")
             request=urllib.request.Request(f"http://127.0.0.1:{port}/api/model",headers={"Authorization":"Basic "+token})
             with opener.open(request,timeout=30) as response:models=json.load(response)["data"]
             limits={(m.get("providerID"),m["id"]):m.get("limit",{}).get("output") for m in models}
