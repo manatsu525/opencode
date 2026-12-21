@@ -9,7 +9,16 @@ import {
   takeClosedTab,
   type ClosedTab,
 } from "./closed"
-import { findSessionTab, sessionIDHasOpenTab, tabHref, tabKey, type SessionTab, type Tab } from "./tabs"
+import {
+  MAX_OPEN_TABS,
+  findSessionTab,
+  sessionIDHasOpenTab,
+  tabHref,
+  tabKey,
+  trimTabsToLimit,
+  type SessionTab,
+  type Tab,
+} from "./tabs"
 import { Schema } from "effect"
 import { TabStorage } from "./schema"
 import { ServerConnection } from "@/runtime/server/registry"
@@ -281,5 +290,30 @@ describe("closed tab stack", () => {
     expect(nextTabAfterClose(tabs, 1, false)).toBeUndefined()
     expect(nextTabAfterClose(tabs, 1, true)).toEqual(sessionTab("c"))
     expect(nextTabAfterClose([sessionTab("a")], 0, true)).toBeNull()
+  })
+})
+
+describe("trimTabsToLimit", () => {
+  test("defaults MAX_OPEN_TABS to 5 and leaves lists within limit untouched", () => {
+    expect(MAX_OPEN_TABS).toBe(5)
+    const tabs = ["a", "b", "c", "d", "e"].map(sessionTab)
+    const result = trimTabsToLimit(tabs)
+    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["a", "b", "c", "d", "e"])
+    expect(result.evicted).toEqual([])
+  })
+
+  test("evicts oldest tabs from the front and keeps the newest 5", () => {
+    const tabs = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"].map(sessionTab)
+    const result = trimTabsToLimit(tabs)
+    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["t3", "t4", "t5", "t6", "t7"])
+    expect(result.evicted.map((tab) => tab.sessionId)).toEqual(["t1", "t2"])
+  })
+
+  test("preserves pinned active tab while evicting oldest unpinned tabs", () => {
+    const tabs = ["t1", "t2", "t3", "t4", "t5", "t6"].map(sessionTab)
+    const keep = new Set([tabKey(tabs[0]!)])
+    const result = trimTabsToLimit(tabs, 5, keep)
+    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["t1", "t3", "t4", "t5", "t6"])
+    expect(result.evicted.map((tab) => tab.sessionId)).toEqual(["t2"])
   })
 })

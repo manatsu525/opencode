@@ -1,0 +1,54 @@
+name: build-manatsu-web
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v2.2.1-manatsu.13)"
+        required: true
+        default: "v2.2.1-manatsu.13"
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run targeted unit tests
+        run: |
+          bun test packages/app/src/shell/tabs/tabs.test.ts packages/app/src/runtime/server/request-queue.test.ts
+      - name: Build web frontend
+        run: |
+          env -u SENTRY_AUTH_TOKEN -u SENTRY_ORG -u SENTRY_PROJECT bun run --cwd packages/app build
+      - name: Package web archive
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          cat > packages/app/dist/FRONTEND_BUILD.json <<EOF
+          {
+            "version": "2.2.1",
+            "release": "${RELEASE_TAG}",
+            "sourceCommit": "${GITHUB_SHA}",
+            "builtAt": "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M CST')"
+          }
+          EOF
+          ASSET="opencode-web-${RELEASE_TAG}.tar.gz"
+          tar -czf "${ASSET}" -C packages/app/dist --exclude='*.map' --exclude=./sw.js --exclude=./_headers .
+          sha256sum "${ASSET}" > "${ASSET}.sha256"
+          ls -lh "${ASSET}" "${ASSET}.sha256"
+          cat "${ASSET}.sha256"
+      - name: Upload web release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-web-${{ inputs.release_tag }}
+          path: |
+            opencode-web-${{ inputs.release_tag }}.tar.gz
+            opencode-web-${{ inputs.release_tag }}.tar.gz.sha256
+          retention-days: 7

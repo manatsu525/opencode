@@ -393,6 +393,23 @@ LOGIN_HEADERS
    auth_request off;
    try_files $uri =404;
   }
+  # Compress the ~266 KB model catalog JSON (~17 KB gzipped) while keeping /api streaming/SSE uncompressed.
+  location = /API/model {
+   proxy_pass http://127.0.0.1:$opencode_port;
+   proxy_http_version 1.1;
+   proxy_set_header Host $http_host;
+   proxy_set_header Authorization $opencode_authorization;
+   proxy_set_header X-Forwarded-Proto $scheme;
+   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   gzip on;
+   gzip_proxied any;
+   gzip_vary on;
+   gzip_comp_level 5;
+   gzip_min_length 1024;
+   gzip_types application/json;
+   proxy_read_timeout 60s;
+   proxy_send_timeout 60s;
+  }
   location ~ ^/(API)(/|$) {
    proxy_pass http://127.0.0.1:$opencode_port;
    proxy_http_version 1.1;

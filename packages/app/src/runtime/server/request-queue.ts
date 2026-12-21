@@ -125,15 +125,18 @@ export function createRequestQueue(input: {
 
       // The event stream is long-lived; never count it against the request budget.
       if (pathname === "/api/event") return base(request)
-      // Writes go first. Session lists and the first transcript page unblock navigation, so they
-      // go ahead of location reads. Older pages and filtered indexes keep background priority.
+      // Writes go first. Model/agent catalog reads, top-level session lists, and the first transcript
+      // page unblock navigation and composer controls. Child-session lookups (?parentID=...), older
+      // pages, and background inbox reads keep background priority.
+      const composerCatalog = pathname === "/api/provider" || pathname === "/api/model" || pathname === "/api/agent"
+      const topSessionList = pathname === "/api/session" && !url.searchParams.has("parentID")
       const initialMessages =
         /^\/api\/session\/[^/]+\/message$/.test(pathname) &&
         !url.searchParams.has("cursor") &&
         !url.searchParams.has("before") &&
         !url.searchParams.has("type") &&
         url.searchParams.get("order") !== "asc"
-      const priority = request.method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0
+      const priority = request.method !== "GET" ? 2 : composerCatalog || topSessionList || initialMessages ? 1 : 0
       const entry = { method: request.method, url: request.url, at: now(), slow: isSlowRequest(pathname), priority }
       const queued = acquire(entry)
 
