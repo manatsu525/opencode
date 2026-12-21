@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { createRoot, getOwner, onCleanup } from "solid-js"
 import { createTabMemory } from "./memory"
 import {
+  latestClosedTime,
   listClosedTabs,
   nextTabAfterClose,
   pushClosedTab,
@@ -10,12 +11,11 @@ import {
   type ClosedTab,
 } from "./closed"
 import {
-  MAX_OPEN_TABS,
   findSessionTab,
   sessionIDHasOpenTab,
   tabHref,
   tabKey,
-  trimTabsToLimit,
+  tabMatchesRoute,
   type SessionTab,
   type Tab,
 } from "./tabs"
@@ -139,6 +139,22 @@ test("finds open root and routed session tabs", () => {
   expect(sessionIDHasOpenTab(tabs, ServerConnection.Key.make("other"), "root")).toBe(false)
 })
 
+test("a tab owns the route that shows it, including its child session, whichever tab was remembered", () => {
+  const tab = { ...sessionTab("root"), routeSessionId: "child" }
+  const draft: Tab = { type: "draft", draftID: "draft", server, directory: "/project" }
+
+  expect(tabMatchesRoute(tab, { type: "session", server, sessionId: "root" })).toBe(true)
+  expect(tabMatchesRoute(tab, { type: "session", server, sessionId: "child" })).toBe(true)
+  expect(tabMatchesRoute(tab, { type: "session", server, sessionId: "other" })).toBe(false)
+  expect(tabMatchesRoute(tab, { type: "session", server: ServerConnection.Key.make("other"), sessionId: "root" })).toBe(
+    false,
+  )
+  expect(tabMatchesRoute(draft, { type: "draft", draftID: "draft" })).toBe(true)
+  expect(tabMatchesRoute(draft, { type: "draft", draftID: "other" })).toBe(false)
+  expect(tabMatchesRoute(tab, { type: "home" })).toBe(false)
+  expect(tabMatchesRoute(tab, { type: "settings" })).toBe(false)
+})
+
 describe("tab memory", () => {
   test("keeps state until its tab is removed", () => {
     createRoot((dispose) => {
@@ -165,7 +181,11 @@ describe("tab memory", () => {
 })
 
 describe("closed tab stack", () => {
-  test("records session tabs with their index", () => {
+  afterEach(() => setSystemTime())
+
+  test("records session tabs with their index and close time", () => {
+    setSystemTime(1_000)
+
     const stack = pushClosedTab([], sessionTab("a"), 2, {
       title: "Alpha",
       directory: "/project",
@@ -173,8 +193,23 @@ describe("closed tab stack", () => {
     })
 
     expect(stack).toEqual([
-      { tab: sessionTab("a"), index: 2, info: { title: "Alpha", directory: "/project", prompted: true } },
+      {
+        tab: sessionTab("a"),
+        index: 2,
+        info: { title: "Alpha", directory: "/project", prompted: true },
+        closed: 1_000,
+      },
     ])
+  })
+
+  test("reports when the tab a reopen would take closed, counting untimed closes as oldest", () => {
+    setSystemTime(2_000)
+
+    const stack = pushClosedTab([{ tab: sessionTab("a"), index: 0 }], sessionTab("b"), 1)
+
+    expect(latestClosedTime(stack, [])).toBe(2_000)
+    expect(latestClosedTime(stack, [sessionTab("b")])).toBe(0)
+    expect(latestClosedTime(stack, [sessionTab("a"), sessionTab("b")])).toBeUndefined()
   })
 
   test("ignores draft tabs", () => {
@@ -195,6 +230,8 @@ describe("closed tab stack", () => {
   })
 
   test("keeps only the newest close record for a session", () => {
+    setSystemTime(3_000)
+
     const stack = pushClosedTab(
       pushClosedTab([], sessionTab("a"), 1, { title: "Old", directory: "/old", prompted: true }),
       sessionTab("a"),
@@ -203,7 +240,7 @@ describe("closed tab stack", () => {
     )
 
     expect(stack).toEqual([
-      { tab: sessionTab("a"), index: 3, info: { title: "New", directory: "/new", prompted: true } },
+      { tab: sessionTab("a"), index: 3, info: { title: "New", directory: "/new", prompted: true }, closed: 3_000 },
     ])
   })
 
@@ -291,29 +328,26 @@ describe("closed tab stack", () => {
     expect(nextTabAfterClose(tabs, 1, true)).toEqual(sessionTab("c"))
     expect(nextTabAfterClose([sessionTab("a")], 0, true)).toBeNull()
   })
-})
 
-describe("trimTabsToLimit", () => {
-  test("defaults MAX_OPEN_TABS to 5 and leaves lists within limit untouched", () => {
-    expect(MAX_OPEN_TABS).toBe(5)
-    const tabs = ["a", "b", "c", "d", "e"].map(sessionTab)
-    const result = trimTabsToLimit(tabs)
-    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["a", "b", "c", "d", "e"])
-    expect(result.evicted).toEqual([])
-  })
+  test("skips hidden servers when reopening closed tabs or picking the next tab after close", () => {
+    const hiddenServer = ServerConnection.Key.make("https://hidden.example.test")
+    const hiddenTab = (sessionId: string): SessionTab => ({ type: "session", server: hiddenServer, sessionId })
+    const skipHidden = (entry: { tab: SessionTab }) => entry.tab.server === hiddenServer
 
-  test("evicts oldest tabs from the front and keeps the newest 5", () => {
-    const tabs = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"].map(sessionTab)
-    const result = trimTabsToLimit(tabs)
-    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["t3", "t4", "t5", "t6", "t7"])
-    expect(result.evicted.map((tab) => tab.sessionId)).toEqual(["t1", "t2"])
-  })
+    const stack = [
+      { tab: sessionTab("a"), index: 0, closed: 10 },
+      { tab: hiddenTab("h1"), index: 1, closed: 20 },
+    ]
 
-  test("preserves pinned active tab while evicting oldest unpinned tabs", () => {
-    const tabs = ["t1", "t2", "t3", "t4", "t5", "t6"].map(sessionTab)
-    const keep = new Set([tabKey(tabs[0]!)])
-    const result = trimTabsToLimit(tabs, 5, keep)
-    expect(result.kept.map((tab) => tab.sessionId)).toEqual(["t1", "t3", "t4", "t5", "t6"])
-    expect(result.evicted.map((tab) => tab.sessionId)).toEqual(["t2"])
+    const result = takeClosedTab(stack, [], undefined, skipHidden)
+    expect(result.entry?.tab).toEqual(sessionTab("a"))
+    // The hidden server's closed tab stays in the stack so unhiding restores it.
+    expect(result.stack.map((entry) => entry.tab)).toEqual([hiddenTab("h1")])
+
+    const tabs = [sessionTab("a"), sessionTab("b"), hiddenTab("h1")]
+    expect(nextTabAfterClose(tabs, 1, true, (tab) => tab.server === hiddenServer)).toEqual(sessionTab("a"))
+    expect(
+      nextTabAfterClose([sessionTab("a"), hiddenTab("h1")], 0, true, (tab) => tab.server === hiddenServer),
+    ).toBeNull()
   })
 })

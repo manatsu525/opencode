@@ -1,9 +1,11 @@
-import { and, asc, desc, eq, gte, lt, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
+import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
+import { DatabaseBatch } from "../database/batch.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
@@ -11,7 +13,7 @@ import { Instructions } from "../instructions/index.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionRecentText } from "./recent-text.js"
-import { SessionMessageTable } from "./sql.js"
+import { SessionMessageTable, SessionPartTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -20,6 +22,8 @@ const decode = Schema.decodeUnknownEffect(SessionMessage.Info)
 const decodeSync = Schema.decodeUnknownSync(SessionMessage.Info)
 const decodeStoredUser = Schema.decodeUnknownEffect(SessionStored.User)
 const decodeMedia = Schema.decodeUnknownEffect(SessionMessage.MediaInfo)
+const decodePartSync = Schema.decodeUnknownSync(SessionMessage.AssistantContent)
+export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
 
 /**
  * Which completed compactions bound a history read. Local summaries always do. Native
@@ -34,10 +38,37 @@ export const isNativeCompaction = (
 ): message is SessionMessage.CompactionCompleted & { readonly native: { readonly messages: unknown } } =>
   message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined
 
-/** A native compaction's window: canonical AI messages, stored as JSON. */
-export const NativeWindow = Schema.toCodecJson(Schema.Array(Message))
+/**
+ * A native compaction's window: canonical AI messages, stored as JSON. Windows stored before `@opencode/ai` named
+ * provider metadata `native` keep it as `providerMetadata`, so it moves before decoding; stored rows stay as written.
+ */
+export const NativeWindow = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Unknown, {
+    decode: SchemaGetter.transform((messages) => (Array.isArray(messages) ? messages.map(upgradeMessage) : messages)),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+  Schema.decodeTo(Schema.toCodecJson(Schema.Array(Message))),
+)
 const decodeNativeWindow = Schema.decodeUnknownOption(NativeWindow)
 const decodesWindow = (messages: unknown) => Option.isSome(decodeNativeWindow(messages))
+
+function upgradeMessage(message: unknown) {
+  if (!isRecord(message) || !Array.isArray(message.content)) return message
+  return { ...renameMetadata(message), content: message.content.map(upgradePart) }
+}
+
+function upgradePart(part: unknown) {
+  if (!isRecord(part)) return part
+  const renamed = renameMetadata(part)
+  return part.type === "media" && isRecord(part.media) ? { ...renamed, media: renameMetadata(part.media) } : renamed
+}
+
+// The current name wins when a value carries both.
+function renameMetadata(value: Record<string, unknown>) {
+  if (!("providerMetadata" in value)) return value
+  const { providerMetadata, ...rest } = value
+  return "native" in rest ? rest : { ...rest, native: providerMetadata }
+}
 
 // Like other native data, a window only replays on the model that made it. One that no longer decodes, for example
 // a malformed one from a compaction hook, is skipped the same way instead of failing the session.
@@ -84,12 +115,51 @@ const latestCompaction = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
 })
 
+/**
+ * Puts each assistant row's `session_part` rows into its `data.content`, in ordinal order. Rows without parts keep
+ * their inline content, so legacy rows read unchanged. A row an older build wrote inline content to after its parts
+ * were split reads as the parts followed by that content, the order the projector moves them in. Runs before blob
+ * hydration so media in parts restores too.
+ */
+export const withParts = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+) {
+  const assistantIDs = rows.flatMap((row) => (row.type === "assistant" ? [row.id] : []))
+  if (assistantIDs.length === 0) return rows
+  const partsByMessage = new Map<SessionMessage.ID, Array<(typeof SessionPartTable.$inferSelect)["data"]>>()
+  for (const ids of DatabaseBatch.batches(assistantIDs, 1)) {
+    const partRows = yield* db
+      .select()
+      .from(SessionPartTable)
+      .where(inArray(SessionPartTable.message_id, ids))
+      .orderBy(asc(SessionPartTable.message_id), asc(SessionPartTable.ordinal))
+      .all()
+      .pipe(Effect.orDie)
+    for (const part of partRows) {
+      const list = partsByMessage.get(part.message_id)
+      if (list) list.push(part.data)
+      else partsByMessage.set(part.message_id, [part.data])
+    }
+  }
+  if (partsByMessage.size === 0) return rows
+  return rows.map((row) => {
+    const parts = partsByMessage.get(row.id)
+    if (!parts) return row
+    const inline = "content" in row.data ? row.data.content : undefined
+    return { ...row, data: { ...row.data, content: Array.isArray(inline) ? [...parts, ...inline] : parts } }
+  })
+})
+
 // Every stored message row decodes through here, so rows written in older shapes are upgraded in one place.
 const rowInput = (row: typeof SessionMessageTable.$inferSelect) => ({
   ...SessionLegacy.message(row.type, row.data),
   id: row.id,
   type: row.type,
 })
+
+export const decodePartRowSync = (row: typeof SessionPartTable.$inferSelect) =>
+  decodePartSync(SessionLegacy.part({ ...row.data, type: row.type }))
 
 export const decodeMessageRowSync = (row: typeof SessionMessageTable.$inferSelect) => decodeSync(rowInput(row))
 
@@ -113,7 +183,18 @@ export const decodeMessageRows = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
-  return yield* Effect.forEach(yield* SessionBlob.hydrate(db, rows), decodeMessageRow, { concurrency: 1 })
+  return yield* Effect.forEach(yield* SessionBlob.hydrate(db, yield* withParts(db, rows)), decodeMessageRow, {
+    concurrency: 1,
+  })
+})
+
+/** {@link decodeMessageRows} for one row. */
+export const loadMessageRow = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  row: typeof SessionMessageTable.$inferSelect,
+) {
+  const [hydrated = row] = yield* SessionBlob.hydrate(db, yield* withParts(db, [row]))
+  return yield* decodeMessageRow(hydrated)
 })
 
 /** Decodes rows for clients that fetch media themselves, so files stored in `blob` stay `media:` refs. */
@@ -121,7 +202,7 @@ export const decodeMessageRowsWithRefs = Effect.fnUntraced(function* (
   db: DatabaseService,
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
-  const kept = yield* SessionBlob.keepRefs(db, rows)
+  const kept = yield* SessionBlob.keepRefs(db, yield* withParts(db, rows))
   return yield* Effect.forEach(
     kept.rows,
     (row) =>
@@ -160,7 +241,7 @@ const messageEntries = Effect.fnUntraced(function* (
     .all()
     .pipe(Effect.orDie)
   const decoded = yield* Effect.forEach(
-    yield* SessionBlob.hydrate(db, rows),
+    yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
     (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
     { concurrency: 1 },
   )
@@ -173,10 +254,15 @@ const messageEntries = Effect.fnUntraced(function* (
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
   const native = entries.findLast((entry) => isNativeCompaction(entry.message))
+  // The instruction baseline covers every update before its epoch. A committed revert that removes an
+  // update clears the state, so the next baseline is rendered fresh and covers every surviving update.
+  const epoch = (yield* InstructionState.epochStart(db, sessionID)) ?? Number.POSITIVE_INFINITY
   // Skipped native checkpoints are not textual summaries. Their original transcript remains available.
   return entries.filter(
     (entry) =>
-      !(entry.message.type === "system" && native && entry.seq < native.seq) && replayable(entry.message, boundary),
+      !(entry.message.type === "system" && native && entry.seq < native.seq) &&
+      !(entry.message.type === "system" && entry.message.metadata?.notice === "instructions" && entry.seq < epoch) &&
+      replayable(entry.message, boundary),
   )
 })
 
@@ -216,7 +302,7 @@ const withRecentText = Effect.fnUntraced(function* (
     .all()
     .pipe(Effect.orDie)
   // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(rows, decodeStoredRow, { concurrency: 1 })
+  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
   const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
@@ -300,6 +386,32 @@ export const synthetics = Effect.fn("SessionHistory.synthetics")(function* (
   return yield* Effect.forEach(rows, decodeMessageRow, { concurrency: 1 })
 })
 
+/**
+ * The unfinished assistant messages `load(db, sessionID, "latest")` would return, read without the rest of the
+ * transcript. Only these can hold a tool call that is still streaming or running.
+ */
+export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistants")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const compaction = yield* latestCompaction(db, sessionID, "latest")
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        sql`json_extract(${SessionMessageTable.data}, '$.time.completed') is null`,
+        compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  return yield* decodeMessageRows(db, rows)
+})
+
 /** The id and text of the session's first user message. */
 export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(function* (
   db: DatabaseService,
@@ -313,6 +425,7 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .from(SessionMessageTable)
     .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
     .orderBy(asc(SessionMessageTable.seq))
+    .limit(1)
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined

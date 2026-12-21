@@ -23,6 +23,7 @@ type SessionMessageData = DistributiveOmit<
   Exclude<(typeof SessionMessage.Info)["Encoded"], { readonly type: "user" }> | (typeof SessionStored.User)["Encoded"],
   "type" | "id"
 >
+export type SessionPartData = SessionMessage.AssistantContentEncoded
 
 export const SessionTable = sqliteTable(
   "session_v2",
@@ -62,6 +63,7 @@ export const SessionTable = sqliteTable(
       variant?: string
     }>(),
     ...Timestamps,
+    time_busy: integer(),
     time_idle: integer(),
     time_viewed: integer(),
     idle_outcome: text().$type<NonNullable<Session.Info["outcome"]>>(),
@@ -74,7 +76,7 @@ export const SessionTable = sqliteTable(
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
     index("session_v2_workspace_idx").on(table.workspace_id),
-    index("session_v2_parent_idx").on(table.parent_id),
+    index("session_v2_parent_time_updated_idx").on(table.parent_id, table.time_updated),
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),
@@ -102,6 +104,29 @@ export const SessionMessageTable = sqliteTable(
   ],
 )
 
+export const SessionPartTable = sqliteTable(
+  "session_part",
+  {
+    message_id: text()
+      .$type<SessionMessage.ID>()
+      .notNull()
+      .references(() => SessionMessageTable.id, { onDelete: "cascade" }),
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    ordinal: integer().notNull(),
+    type: text().$type<SessionMessage.AssistantContent["type"]>().notNull(),
+    call_id: text(),
+    ...Timestamps,
+    data: text({ mode: "json" }).notNull().$type<SessionPartData>(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.message_id, table.ordinal] }),
+    index("session_part_session_message_idx").on(table.session_id, table.message_id, table.ordinal),
+  ],
+)
+
 export const SessionInboxTable = sqliteTable(
   "session_inbox",
   {
@@ -115,6 +140,7 @@ export const SessionInboxTable = sqliteTable(
       .$type<SessionStored.UserPayload | SyntheticPayload | CompactionPayload | MovePayload>()
       .notNull(),
     delivery: text().$type<SessionInbox.Delivery>().notNull(),
+    wake_on_restart: integer({ mode: "boolean" }).notNull().default(false),
     enqueued_seq: integer().notNull(),
     time_created: integer()
       .notNull()

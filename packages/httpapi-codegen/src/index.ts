@@ -106,7 +106,9 @@ type PromiseInputField =
   | (InputField & { readonly optional: boolean })
   | { readonly name: string; readonly source: "wildcard"; readonly optional: false }
 
-const resolveHttpApiStatus = SchemaAST.resolveAt<number>("httpApiStatus")
+const resolveHttpApiStatus = (ast: SchemaAST.AST) =>
+  SchemaAST.resolveAt<number>("httpApiStatus")(ast) ??
+  (ast.checks === undefined ? ast.context?.annotations?.httpApiStatus : undefined)
 const resolveHttpApiEncoding = SchemaAST.resolveAt<HttpApiSchema.Encoding>("~httpApiEncoding")
 const Manifest = Schema.fromJsonString(Schema.Array(Schema.String))
 const manifestName = ".httpapi-codegen.json"
@@ -122,10 +124,11 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
      */
     readonly namespace?: (endpoint: HttpApiEndpoint.Top) => string | undefined
     /**
-     * Keeps each namespaced endpoint's pre-namespace client path and generated type names as deprecated aliases of
-     * the namespaced ones, so moving an endpoint into a namespace does not break callers.
+     * Pre-namespace client paths that shipped, such as `generate.text`. Each keeps its path and generated type names
+     * as deprecated aliases of the namespaced endpoint, so moving it into a namespace does not break callers.
+     * Endpoints added after the move have no old path to keep.
      */
-    readonly aliases?: boolean
+    readonly aliases?: ReadonlySet<string>
   },
 ): Contract {
   const endpoints: Array<Endpoint> = []
@@ -332,14 +335,17 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
     for (const [name, child] of node.children) visit(child, [...path, name])
   }
   visit(groupTree(groups), [])
-  if (options?.aliases !== true) return { groups }
+  const shipped = options?.aliases
+  if (shipped === undefined) return { groups }
   const aliases = groups.flatMap((group) =>
     group.endpoints.flatMap((endpoint): Array<Alias> => {
       const previous = unnamespaced.get(endpoint)
       if (previous === undefined) return []
+      const from = [...previous.path, ...endpoint.clientPath]
+      if (!shipped.has(from.join("."))) return []
       return [
         {
-          from: [...previous.path, ...endpoint.clientPath],
+          from,
           to: [...group.path, ...endpoint.clientPath],
           fromGroup: previous.group,
           group,
@@ -522,7 +528,7 @@ function renderEffectShape(
     if (groups.some((group) => group.identifier === fromGroup)) continue
     const moved = aliases.filter((alias) => alias.fromGroup === fromGroup)
     const target = moved[0].group
-    if (moved.some((alias) => alias.group !== target) || moved.length !== target.endpoints.length) continue
+    if (moved.some((alias) => alias.group !== target)) continue
     aliasTypes.push({ name: `${identifierPart(fromGroup)}Api`, target: groupShapeName(target), generic: true })
   }
   const takenNames = new Set([...externalNames, ...generatedNames])
@@ -855,7 +861,7 @@ function renderImportedEffectFiles(
         options.shapeModule === undefined && item.operation.inputMode !== "none"
           ? `type ${prefix}Request = Parameters<${rawGroup}[${JSON.stringify(item.endpoint.identifier)}]>[0]\ntype ${prefix}Input = { ${input} }\n`
           : isOpaquePayload(item)
-            ? `type ${prefix}Request = Parameters<${rawGroup}[${JSON.stringify(item.endpoint.identifier)}]>[0]\n`
+            ? `type ${prefix}Request = Parameters<${rawGroup}[${JSON.stringify(item.endpoint.identifier)}]>[0] & { readonly responseMode?: "decoded-only" }\n`
             : ""
       return `${declarations}const ${adapter} = (raw: ${rawGroup}) => (${argument}) => ${output}`
     })
@@ -1025,6 +1031,9 @@ function renderPromiseTypes(
             const schema = schemas[field.source]
             if (schema === undefined)
               throw new GenerationError({ reason: `Missing input schema: ${prefix}.${field.name}` })
+            // A binary body goes to fetch as-is, so a Blob or File streams without being read into memory first.
+            if (field.source === "payload" && isBinaryPayload(endpoint))
+              return `readonly ${JSON.stringify(field.name)}${field.optional ? "?" : ""}: globalThis.Uint8Array | globalThis.Blob`
             return `readonly ${JSON.stringify(field.name)}${field.optional ? "?" : ""}: ${isOpaquePayload(endpoint) && field.source === "payload" ? typeOf(schema) : fieldTypeOf(schema, field.name, field.source === "query")}`
           })
           .join("; ")
@@ -1402,17 +1411,7 @@ function structuralTypes(schemas: ReadonlyArray<Schema.Top>, mutable: boolean, r
       .filter((reference) => anonymous.has(reference.$ref))
       .map((reference) => [reference.$ref, reference.code.Type]),
   )
-  const inlineAnonymous = (type: string, seen = new Set<string>()): string => {
-    for (const [reference, value] of anonymousTypes) {
-      const pattern = `(?<![A-Za-z0-9_$.'"])${reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_$.'"])`
-      if (!new RegExp(pattern).test(type)) continue
-      if (seen.has(reference)) {
-        throw new GenerationError({ reason: `Recursive Promise types are not implemented: ${reference}` })
-      }
-      type = type.replaceAll(new RegExp(pattern, "g"), `(${inlineAnonymous(value, new Set([...seen, reference]))})`)
-    }
-    return type
-  }
+  const inlineAnonymous = expandReferences(anonymousTypes)
   const names = new Map<string, string>()
   const usedNames = new Set(reservedNames)
   const references = document.references.nonRecursives.filter((reference) => !anonymous.has(reference.$ref))
@@ -1423,12 +1422,12 @@ function structuralTypes(schemas: ReadonlyArray<Schema.Top>, mutable: boolean, r
     names.set(reference.$ref, name)
     usedNames.add(name)
   }
+  const namePattern = referencePattern(names.keys())
   const render = (type: string) => {
-    for (const [reference, name] of names) {
-      const pattern = `(?<![A-Za-z0-9_$.'"])${reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_$.'"])`
-      type = type.replace(new RegExp(pattern, "g"), name)
-    }
-    const output = type.replaceAll("Schema.Json", "JsonValue").replaceAll(/(?<!["'])\bunknown\b(?!["'])/g, "any")
+    const output = type
+      .replace(namePattern, (reference) => names.get(reference) ?? reference)
+      .replaceAll("Schema.Json", "JsonValue")
+      .replaceAll(/(?<!["'])\bunknown\b(?!["'])/g, "any")
     return mutable ? mutableType(preserveStringSuggestions(output)) : preserveStringSuggestions(output)
   }
   const equivalent = new Map<string, string>()
@@ -1458,6 +1457,30 @@ function structuralTypes(schemas: ReadonlyArray<Schema.Top>, mutable: boolean, r
   }
 }
 
+// Replaces every reference to a named type with its parenthesized definition, recursively.
+function expandReferences(references: ReadonlyMap<string, string>) {
+  const pattern = referencePattern(references.keys())
+  const expand = (type: string, seen: ReadonlySet<string> = new Set()): string =>
+    type.replace(pattern, (reference) => {
+      if (seen.has(reference)) {
+        throw new GenerationError({ reason: `Recursive Promise types are not implemented: ${reference}` })
+      }
+      return `(${expand(references.get(reference) ?? reference, new Set([...seen, reference]))})`
+    })
+  return expand
+}
+
+// Matches any of the references as a whole token in one pass. Building a RegExp per reference for every type made
+// emitting the Server contract cost types x references regexes, hundreds of milliseconds.
+function referencePattern(references: Iterable<string>) {
+  const alternatives = Array.from(references, (reference) => reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  if (alternatives.length === 0) return /(?!)/g
+  return new RegExp(
+    `(?<![A-Za-z0-9_$.'"])(?:${alternatives.toSorted((a, b) => b.length - a.length).join("|")})(?![A-Za-z0-9_$.'"])`,
+    "g",
+  )
+}
+
 function uniqueTypeName(seed: string, used: ReadonlySet<string>, suffix = 1): string {
   const name = suffix === 1 ? seed : `${seed}${suffix}`
   return used.has(name) ? uniqueTypeName(seed, used, suffix + 1) : name
@@ -1468,20 +1491,9 @@ function structuralType(schema: Schema.Top) {
   if (document.artifacts.length > 0 || Object.keys(document.references.recursives).length > 0) {
     throw new GenerationError({ reason: "Referenced Promise types are not implemented" })
   }
-  const references = new Map(
-    document.references.nonRecursives.map((reference) => [reference.$ref, reference.code.Type]),
+  const expand = expandReferences(
+    new Map(document.references.nonRecursives.map((reference) => [reference.$ref, reference.code.Type])),
   )
-  const expand = (type: string, seen = new Set<string>()): string => {
-    for (const [reference, value] of references) {
-      const pattern = `(?<![A-Za-z0-9_$.'"])${reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_$.'"])`
-      if (!new RegExp(pattern).test(type)) continue
-      if (seen.has(reference)) {
-        throw new GenerationError({ reason: `Recursive Promise types are not implemented: ${reference}` })
-      }
-      type = type.replace(new RegExp(pattern, "g"), `(${expand(value, new Set([...seen, reference]))})`)
-    }
-    return type
-  }
   return preserveStringSuggestions(expand(document.codes[0].Type).replaceAll("Schema.Json", "JsonValue"))
 }
 
@@ -1784,7 +1796,10 @@ function sameChecks(left: SchemaAST.Checks | undefined, right: SchemaAST.Checks 
 }
 
 function sameContext(left: SchemaAST.Context | undefined, right: SchemaAST.Context | undefined) {
-  return left?.isOptional === right?.isOptional && left?.isMutable === right?.isMutable
+  return (
+    (left?.isOptional ?? false) === (right?.isOptional ?? false) &&
+    (left?.isMutable ?? false) === (right?.isMutable ?? false)
+  )
 }
 
 export function write(
@@ -2068,7 +2083,9 @@ function isDataEnvelope(schema: Schema.Top) {
   )
 }
 
-function isStreamSchema(schema: Schema.Top): schema is HttpApiSchema.StreamSchema {
+function isStreamSchema(
+  schema: Schema.Top,
+): schema is Exclude<HttpApiSchema.StreamSchema, HttpApiSchema.StreamNdjson<Schema.Top>> {
   return "_tag" in schema && (schema._tag === "StreamSse" || schema._tag === "StreamUint8Array")
 }
 
@@ -2171,7 +2188,7 @@ function renderGroup(group: Group) {
     const inputDeclaration =
       operation.operation.inputMode === "none"
         ? ""
-        : `${opaquePayload ? `type ${prefix}Request = Parameters<RawGroup[${JSON.stringify(endpoint.identifier)}]>[0]\n` : ""}type ${prefix}Input = { ${inputType} }\n`
+        : `${opaquePayload ? `type ${prefix}Request = Parameters<RawGroup[${JSON.stringify(endpoint.identifier)}]>[0] & { readonly responseMode?: "decoded-only" }\n` : ""}type ${prefix}Input = { ${inputType} }\n`
     adapters.push(
       `${inputDeclaration}const ${prefix}DeclaredError = ${declaredSchema}\nconst map${prefix}Error = (error: unknown) => HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error) ? new ClientError({ cause: error }) : Schema.is(${prefix}DeclaredError)(error) ? error : new ClientError({ cause: error })\nconst ${prefix} = (raw: RawGroup) => (${argument}) => ${operation.operation.success === "stream" ? `Stream.unwrap(${rawCall}.pipe(Effect.mapError(map${prefix}Error), Effect.map((stream) => stream.pipe(Stream.mapError(map${prefix}Error)))))` : mapped}`,
     )
@@ -2252,7 +2269,9 @@ function renderSchemas(slots: ReadonlyArray<Slot>) {
   ]
   const document = SchemaRepresentation.toCodeDocument(
     SchemaRepresentation.toRepresentations(
-      codegenAsts(expanded.map((slot) => slot.schema.ast)) as [SchemaAST.AST, ...Array<SchemaAST.AST>],
+      codegenAsts(
+        expanded.map((slot) => slot.schema.annotate({ httpApiStatus: resolveHttpApiStatus(slot.schema.ast) }).ast),
+      ) as [SchemaAST.AST, ...Array<SchemaAST.AST>],
     ),
   )
   const artifacts = document.artifacts.flatMap((artifact) => {

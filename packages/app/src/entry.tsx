@@ -49,21 +49,13 @@ const clearAuthToken = () => {
   history.replaceState(null, "", location.pathname + (params.size ? `?${params}` : "") + location.hash)
 }
 
-const web = createWebPlatform(pkg.version)
+// package.json carries the last stable version on every channel, so the server's build passes its own release.
+const web = createWebPlatform(import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version)
 
-// This deployment sits behind a cookie login gate. An offline service worker would answer navigations from its
-// precache (bypassing the gate's redirect to /login) and download the whole ~100 MB build on phones, so none is
-// registered and any left over from an earlier visit is removed.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  window.addEventListener(
-    "load",
-    () =>
-      void navigator.serviceWorker
-        .getRegistrations()
-        .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
-        .catch(() => undefined),
-    { once: true },
-  )
+  window.addEventListener("load", () => void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`), {
+    once: true,
+  })
 }
 
 if (import.meta.env.VITE_SENTRY_DSN) {
