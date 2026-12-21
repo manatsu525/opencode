@@ -1,7 +1,7 @@
 {
   "version": "2.2.1",
-  "release": "v2.2.1-manatsu.12",
-  "sourceCommit": "9d451d809985cd84a33e16ee46094b0233ba0b87",
-  "builtAt": "2026-11-19 09:25 CST",
+  "release": "v2.2.1-manatsu.13",
+  "sourceCommit": "890610c9bb7da0e656a350eed468ad82f846b5a8",
+  "builtAt": "2026-12-21 14:57 CST",
   "backend": "unmodified official v2.2.1 release binary; never built here"
 }
