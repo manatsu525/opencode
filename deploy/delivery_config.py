@@ -13,7 +13,8 @@ def text(workspace):
 
 # 保护宿主机（全局必须遵守）
 本服务以 root 跑在用户唯一的云服务器上，机器一旦断网或卡死，只能去云控制台强制重启，所有服务一起中断。
-- 禁止任何会改动宿主机网络的操作：容器/虚拟机一律不得使用 `--network host`/`--net=host`（尤其 redroid、Waydroid 等安卓环境，安卓 netd 会接管宿主路由和防火墙导致整机断网）；不得修改 iptables/nftables、路由表、ip rule、DNS、网卡、sshd、nginx、Cloudflare WARP 的配置。
+- 禁止任何会改动宿主机底层网络的操作：容器/虚拟机一律不得使用 `--network host`/`--net=host`（尤其 redroid、Waydroid 等安卓环境，安卓 netd 会接管宿主路由和防火墙导致整机断网）；不得修改路由表、ip rule、DNS、网卡、sshd、nginx、Cloudflare WARP 的配置。
+- 防火墙规则（iptables/nftables/ufw）：未经用户明确允许禁止修改；当用户明确要求修改防火墙规则时可以执行，但修改前必须先备份当前规则（如 `iptables-save`），严禁阻断或删除 SSH（22 端口）及本服务（8558 端口）的放行规则，避免整机失联。
 - 确需安卓或其他容器环境时：用默认 bridge 网络加端口映射（如 `-p 127.0.0.1:5555:5555`），设内存上限（如 `--memory 3g`），不加 `--restart`；运行前先向用户说明方案。
 - 安装系统级软件（如 apt install docker.io）、加载内核模块、停止或重启系统服务之前，先说明影响并征得用户同意。
 - 本服务内存上限 4G：gradle/Java 等重任务要限制内存（如 `org.gradle.jvmargs=-Xmx1536m`、`--max-workers=2`），后台进程用完即停。
