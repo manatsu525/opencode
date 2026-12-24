@@ -1,11 +1,36 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { createComponent } from "solid-js"
+import { createRequire } from "node:module"
 import { createStore } from "solid-js/store"
-import { render } from "solid-js/web"
-import { ComposerEditor } from "@/composer/editor/editor"
-import { createComposerEditor } from "@/composer/editor/interaction"
+import { createComponent, render } from "solid-js/web"
 import type { ComposerPersistedState } from "@/composer/types"
-import { PlatformProvider } from "@/runtime/platform/platform"
+
+// Compile the real Solid components with the same babel-preset-solid used by Vite.
+const require = createRequire(import.meta.url)
+const solid = createRequire(require.resolve("vite-plugin-solid"))
+const { transformSync } = solid("@babel/core")
+
+Bun.plugin.clearAll()
+
+Bun.plugin({
+  name: "composer-touch-inline-solid",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => ({
+      contents: transformSync(
+        (await Bun.file(args.path).text()).replace(/import\.meta\.glob(?:<[^>]*>)?\([^)]*\)/g, "({})"),
+        {
+          filename: args.path,
+          presets: [solid.resolve("babel-preset-solid"), solid.resolve("@babel/preset-typescript")],
+        },
+      ).code,
+      loader: "js",
+    }))
+    build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }))
+  },
+})
+
+const { ComposerEditor } = await import("@/composer/editor/editor")
+const { createComposerEditor } = await import("@/composer/editor/interaction")
+const { PlatformProvider } = await import("@/runtime/platform/platform")
 
 let dispose: (() => void) | undefined
 const originalMatchMedia = window.matchMedia

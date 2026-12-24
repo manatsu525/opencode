@@ -38,7 +38,7 @@ jobs:
           bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts \
             ./test-browser/home-session-selection.test.ts \
             ./test-browser/home-session-batch-delete.test.tsx \
-            ./test-browser/composer-touch-inline.test.tsx
+            ./test-browser/composer-touch-inline.test.ts
       - name: Run gui-plugins and session-ui tests
         run: |
           (cd packages/gui-plugins && bun test ./src/context/session-totals.test.ts ./src/workspace/api.test.ts)
