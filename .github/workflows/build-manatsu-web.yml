@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v2.5.1-manatsu.1)"
+        description: "Release tag (e.g. v2.5.1-manatsu.2)"
         required: true
-        default: "v2.5.1-manatsu.1"
+        default: "v2.5.1-manatsu.2"
       opencode_version:
         description: "Upstream OpenCode version (e.g. 2.5.1)"
         required: true
@@ -37,7 +37,8 @@ jobs:
         run: |
           bun test --conditions=browser --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts \
             ./test-browser/home-session-selection.test.ts \
-            ./test-browser/home-session-batch-delete.test.tsx
+            ./test-browser/home-session-batch-delete.test.tsx \
+            ./test-browser/composer-touch-inline.test.tsx
       - name: Run gui-plugins and session-ui tests
         run: |
           (cd packages/gui-plugins && bun test ./src/context/session-totals.test.ts ./src/workspace/api.test.ts)
