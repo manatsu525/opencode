@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { createComponent } from "solid-js"
 import { createStore } from "solid-js/store"
 import { render } from "solid-js/web"
 import { ComposerEditor } from "@/composer/editor/editor"
@@ -61,11 +62,12 @@ describe("ComposerEditor inline controls on touch/iOS", () => {
         },
       })
 
-      return (
-        <PlatformProvider value={{ platform: "web" }}>
-          <ComposerEditor controller={controller} />
-        </PlatformProvider>
-      )
+      return createComponent(PlatformProvider, {
+        value: { platform: "web" },
+        get children() {
+          return createComponent(ComposerEditor, { controller })
+        },
+      })
     }, host)
 
     dispose = () => {

@@ -636,8 +636,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
               disabled={!props.controller.canSubmit()}
               sendLabel={i18n.t("ui.promptInput.send")}
               stopLabel={i18n.t("ui.promptInput.stop")}
-              onSubmit={() => props.controller.submit()}
-              onStop={props.controller.stop}
+              onSubmit={(_event) => props.controller.submit()}
+              onStop={(_event) => props.controller.stop()}
             />
           </div>
         </div>
@@ -1751,8 +1751,8 @@ function ComposerEditorSubmitButton(props: {
   disabled: boolean
   sendLabel: string
   stopLabel: string
-  onSubmit: () => void
-  onStop: () => void
+  onSubmit: (event: MouseEvent) => void
+  onStop: (event: MouseEvent) => void
 }) {
   let sent = Number.NEGATIVE_INFINITY
 
@@ -1788,13 +1788,13 @@ function ComposerEditorSubmitButton(props: {
           event.stopPropagation()
 
           if (props.stopping) {
-            if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.onStop()
+            if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.onStop(event)
 
             return
           }
 
           sent = event.timeStamp
-          props.onSubmit()
+          props.onSubmit(event)
         }}
       />
     </Tooltip>
